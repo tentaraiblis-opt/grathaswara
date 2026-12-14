@@ -1,0 +1,25 @@
+@import 'tailwindcss';
+
+@source '../../vendor/laravel/framework/src/Illuminate/Pagination/resources/views/*.blade.php';
+@source '../../storage/framework/views/*.php';
+
+/*
+ * Design tokens. The public reader uses the same palette so the admin and the
+ * reader feel like one product.
+ */
+@theme {
+    --font-sans: Inter, ui-sans-serif, system-ui, sans-serif;
+    --font-serif: Literata, Lora, Georgia, serif;
+
+    --color-primary: #6254d8;
+    --color-primary-soft: #ece9fb;
+    --color-ink: #202033;
+    --color-paper: #f7f6f2;
+    --color-surface: #ffffff;
+    --color-muted: #77778a;
+    --color-border: #e7e5ee;
+    --color-success: #25845a;
+    --color-warning: #b7791f;
+
+    --radius-card: 14px;
+}

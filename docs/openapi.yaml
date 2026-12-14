@@ -1,0 +1,636 @@
+openapi: 3.1.0
+info:
+    title: Ruang Baca API
+    version: 1.0.0
+    description: |
+        REST API untuk platform perpustakaan digital dan audiobook berbasis bab.
+
+        Semua respons memakai envelope yang sama:
+        `{ "data": ..., "meta": {...} | null, "message": "..." | null }`.
+        Error menambahkan `code` dan `errors`.
+
+        Autentikasi memakai Bearer token (Laravel Sanctum), sehingga klien web,
+        PWA, dan Android memakai alur yang sama.
+servers:
+    - url: http://localhost:8000/api/v1
+      description: Lokal
+    - url: https://api.example.com/api/v1
+      description: Produksi
+
+tags:
+    - name: Auth
+    - name: Catalog
+    - name: Chapters
+    - name: Audio
+    - name: Library
+    - name: Progress
+    - name: Bookmarks
+    - name: Account
+    - name: Analytics
+
+security:
+    - bearerAuth: []
+
+paths:
+    /auth/register:
+        post:
+            tags: [Auth]
+            summary: Registrasi pengguna
+            security: []
+            requestBody:
+                required: true
+                content:
+                    application/json:
+                        schema:
+                            type: object
+                            required: [name, email, password, password_confirmation]
+                            properties:
+                                name: { type: string, maxLength: 100 }
+                                email: { type: string, format: email }
+                                password: { type: string, minLength: 8 }
+                                password_confirmation: { type: string }
+                                device_name: { type: string, example: web }
+            responses:
+                '201':
+                    description: Token + profil
+                    content:
+                        application/json:
+                            schema: { $ref: '#/components/schemas/AuthResponse' }
+                '422': { $ref: '#/components/responses/ValidationError' }
+
+    /auth/login:
+        post:
+            tags: [Auth]
+            summary: Login (rate limit 5/menit per email+IP)
+            security: []
+            requestBody:
+                required: true
+                content:
+                    application/json:
+                        schema:
+                            type: object
+                            required: [email, password]
+                            properties:
+                                email: { type: string, format: email }
+                                password: { type: string }
+                                device_name: { type: string }
+            responses:
+                '200':
+                    description: Token + profil
+                    content:
+                        application/json:
+                            schema: { $ref: '#/components/schemas/AuthResponse' }
+                '422': { $ref: '#/components/responses/ValidationError' }
+                '429': { description: Terlalu banyak percobaan }
+
+    /auth/logout:
+        post:
+            tags: [Auth]
+            summary: Cabut token perangkat ini
+            responses:
+                '200': { description: Berhasil keluar }
+
+    /auth/forgot-password:
+        post:
+            tags: [Auth]
+            summary: Kirim tautan reset kata sandi
+            security: []
+            requestBody:
+                required: true
+                content:
+                    application/json:
+                        schema:
+                            type: object
+                            required: [email]
+                            properties:
+                                email: { type: string, format: email }
+            responses:
+                '200': { description: Selalu jawaban sama (tidak membocorkan email terdaftar) }
+
+    /auth/reset-password:
+        post:
+            tags: [Auth]
+            summary: Reset kata sandi dengan token email
+            security: []
+            requestBody:
+                required: true
+                content:
+                    application/json:
+                        schema:
+                            type: object
+                            required: [token, email, password, password_confirmation]
+                            properties:
+                                token: { type: string }
+                                email: { type: string, format: email }
+                                password: { type: string, minLength: 8 }
+                                password_confirmation: { type: string }
+            responses:
+                '200': { description: Kata sandi diubah, semua token dicabut }
+                '422': { $ref: '#/components/responses/ValidationError' }
+
+    /auth/email/verify/{id}/{hash}:
+        get:
+            tags: [Auth]
+            summary: Verifikasi email (URL bertanda tangan)
+            parameters:
+                - { in: path, name: id, required: true, schema: { type: integer } }
+                - { in: path, name: hash, required: true, schema: { type: string } }
+                - { in: query, name: expires, required: true, schema: { type: integer } }
+                - { in: query, name: signature, required: true, schema: { type: string } }
+            responses:
+                '200': { description: Email terverifikasi }
+                '403': { description: Tanda tangan tidak valid atau kedaluwarsa }
+
+    /auth/email/resend:
+        post:
+            tags: [Auth]
+            summary: Kirim ulang tautan verifikasi
+            responses:
+                '200': { description: Terkirim }
+
+    /auth/sessions:
+        get:
+            tags: [Auth]
+            summary: Daftar sesi/perangkat
+            responses:
+                '200':
+                    description: Daftar token
+                    content:
+                        application/json:
+                            schema:
+                                type: object
+                                properties:
+                                    data:
+                                        type: array
+                                        items: { $ref: '#/components/schemas/Session' }
+
+    /auth/sessions/{session}:
+        delete:
+            tags: [Auth]
+            summary: Cabut sesi lain
+            parameters:
+                - { in: path, name: session, required: true, schema: { type: integer } }
+            responses:
+                '200': { description: Dicabut }
+
+    /home:
+        get:
+            tags: [Catalog]
+            summary: Data beranda (featured, terbaru, populer, genre, lanjutkan)
+            security: [{ bearerAuth: [] }, {}]
+            responses:
+                '200': { description: Payload beranda (cache 5 menit) }
+
+    /books:
+        get:
+            tags: [Catalog]
+            summary: Daftar buku terbit
+            parameters:
+                - { in: query, name: genre, schema: { type: string }, description: slug genre }
+                - { in: query, name: status, schema: { type: string, enum: [completed, ongoing] } }
+                - { in: query, name: format, schema: { type: string, enum: [text, audio, both] } }
+                - { in: query, name: sort, schema: { type: string, enum: [popular, latest, title] } }
+                - { in: query, name: q, schema: { type: string } }
+                - { in: query, name: page, schema: { type: integer } }
+                - { in: query, name: per_page, schema: { type: integer, maximum: 50 } }
+            responses:
+                '200':
+                    description: Daftar buku + meta pagination
+                    content:
+                        application/json:
+                            schema:
+                                allOf:
+                                    - $ref: '#/components/schemas/Envelope'
+                                    - type: object
+                                      properties:
+                                          data:
+                                              type: array
+                                              items: { $ref: '#/components/schemas/BookSummary' }
+                                          meta: { $ref: '#/components/schemas/Pagination' }
+
+    /books/{slug}:
+        get:
+            tags: [Catalog]
+            summary: Detail buku terbit + daftar bab
+            security: [{ bearerAuth: [] }, {}]
+            parameters:
+                - { in: path, name: slug, required: true, schema: { type: string } }
+            responses:
+                '200':
+                    description: Detail buku
+                    content:
+                        application/json:
+                            schema:
+                                allOf:
+                                    - $ref: '#/components/schemas/Envelope'
+                                    - type: object
+                                      properties:
+                                          data: { $ref: '#/components/schemas/BookDetail' }
+                '404': { description: Tidak ditemukan atau belum terbit }
+
+    /books/{book}/chapters:
+        get:
+            tags: [Chapters]
+            summary: Daftar bab terbit (ringkas, tanpa isi)
+            security: [{ bearerAuth: [] }, {}]
+            parameters:
+                - { in: path, name: book, required: true, schema: { type: integer } }
+            responses:
+                '200': { description: Daftar bab }
+
+    /chapters/{chapter}:
+        get:
+            tags: [Chapters]
+            summary: Isi bab (hanya setelah pemeriksaan akses)
+            security: [{ bearerAuth: [] }, {}]
+            parameters:
+                - { in: path, name: chapter, required: true, schema: { type: integer } }
+            responses:
+                '200':
+                    description: Isi bab + navigasi + posisi baca tersimpan
+                    content:
+                        application/json:
+                            schema:
+                                allOf:
+                                    - $ref: '#/components/schemas/Envelope'
+                                    - type: object
+                                      properties:
+                                          data: { $ref: '#/components/schemas/ChapterFull' }
+                '403': { description: Bab terkunci (CHAPTER_LOCKED) }
+
+    /chapters/{chapter}/audio-access:
+        post:
+            tags: [Audio]
+            summary: Minta signed URL audio berumur pendek
+            parameters:
+                - { in: path, name: chapter, required: true, schema: { type: integer } }
+            responses:
+                '200':
+                    description: URL sementara + metadata
+                    content:
+                        application/json:
+                            schema:
+                                allOf:
+                                    - $ref: '#/components/schemas/Envelope'
+                                    - type: object
+                                      properties:
+                                          data:
+                                              type: object
+                                              properties:
+                                                  url: { type: string, format: uri }
+                                                  expires_at: { type: string, format: date-time }
+                                                  expires_in_seconds: { type: integer }
+                                                  duration_seconds: { type: integer, nullable: true }
+                                                  mime_type: { type: string }
+                                                  source_type: { type: string, enum: [human_narration, generated_tts] }
+                                                  chapter: { type: object }
+                '403': { description: Tidak berhak (CHAPTER_LOCKED) }
+                '409': { description: Audio belum siap (AUDIO_NOT_READY) }
+
+    /audio/{audio}/stream:
+        get:
+            tags: [Audio]
+            summary: Stream audio privat (signed URL, dukung HTTP Range)
+            parameters:
+                - { in: path, name: audio, required: true, schema: { type: integer } }
+                - { in: header, name: Range, schema: { type: string, example: 'bytes=0-1023' } }
+            responses:
+                '200': { description: Audio penuh }
+                '206': { description: Sebagian audio (Content-Range) }
+                '403': { description: Tanda tangan tidak valid atau kedaluwarsa }
+
+    /library:
+        get:
+            tags: [Library]
+            summary: Perpustakaan pribadi
+            parameters:
+                - { in: query, name: status, schema: { type: string, enum: [all, favorites, reading, listening, finished] } }
+            responses:
+                '200': { description: Daftar entri + counts }
+        post:
+            tags: [Library]
+            summary: Simpan/ubah entri perpustakaan
+            requestBody:
+                required: true
+                content:
+                    application/json:
+                        schema:
+                            type: object
+                            required: [book_id]
+                            properties:
+                                book_id: { type: integer }
+                                library_status: { type: string, enum: [saved, reading, listening, finished] }
+                                is_favorite: { type: boolean }
+            responses:
+                '200': { description: Entri perpustakaan }
+
+    /library/{book}:
+        delete:
+            tags: [Library]
+            summary: Hapus buku dari perpustakaan
+            parameters:
+                - { in: path, name: book, required: true, schema: { type: integer } }
+            responses:
+                '200': { description: Dihapus }
+
+    /progress:
+        get:
+            tags: [Progress]
+            summary: Progress baca/dengar
+            parameters:
+                - { in: query, name: book_id, schema: { type: integer } }
+                - { in: query, name: mode, schema: { type: string, enum: [read, listen] } }
+            responses:
+                '200': { description: Progress tersimpan }
+        put:
+            tags: [Progress]
+            summary: Simpan progress (read dan listen tidak saling menimpa)
+            requestBody:
+                required: true
+                content:
+                    application/json:
+                        schema:
+                            type: object
+                            required: [book_id, chapter_id, mode, position_value, progress_percent]
+                            properties:
+                                book_id: { type: integer, example: 120 }
+                                chapter_id: { type: integer, example: 982 }
+                                mode: { type: string, enum: [read, listen] }
+                                position_value:
+                                    type: integer
+                                    description: >
+                                        mode=listen: detik. mode=read: paragraf*100000 + offset karakter.
+                                    example: 436
+                                progress_percent: { type: number, minimum: 0, maximum: 100, example: 38.4 }
+                                device_id: { type: string, example: web-uuid }
+                                client_updated_at: { type: string, format: date-time }
+            responses:
+                '200': { description: Tersimpan (meta.applied=false bila versi server lebih baru) }
+                '422': { $ref: '#/components/responses/ValidationError' }
+                '429': { description: Melebihi rate limit progress }
+
+    /bookmarks:
+        get:
+            tags: [Bookmarks]
+            summary: Daftar bookmark
+            parameters:
+                - { in: query, name: chapter_id, schema: { type: integer } }
+                - { in: query, name: book_id, schema: { type: integer } }
+            responses:
+                '200': { description: Daftar bookmark }
+        post:
+            tags: [Bookmarks]
+            summary: Simpan bookmark
+            requestBody:
+                required: true
+                content:
+                    application/json:
+                        schema:
+                            type: object
+                            required: [chapter_id, position_value]
+                            properties:
+                                chapter_id: { type: integer }
+                                position_value: { type: integer, description: 'paragraf*100000 + offset' }
+                                note: { type: string, maxLength: 500, nullable: true }
+            responses:
+                '201': { description: Bookmark dibuat }
+                '403': { description: Bab terkunci }
+
+    /bookmarks/{bookmark}:
+        delete:
+            tags: [Bookmarks]
+            summary: Hapus bookmark milik sendiri
+            parameters:
+                - { in: path, name: bookmark, required: true, schema: { type: integer } }
+            responses:
+                '200': { description: Dihapus }
+                '403': { description: Bukan bookmark Anda }
+
+    /genres:
+        get:
+            tags: [Catalog]
+            summary: Daftar genre + jumlah buku terbit
+            security: []
+            responses:
+                '200': { description: Daftar genre }
+
+    /search:
+        get:
+            tags: [Catalog]
+            summary: Pencarian buku dan penulis (rate limit 30/menit)
+            security: [{ bearerAuth: [] }, {}]
+            parameters:
+                - { in: query, name: q, required: true, schema: { type: string, minLength: 2 } }
+                - { in: query, name: type, schema: { type: string, enum: [all, books, authors] } }
+            responses:
+                '200': { description: Hasil buku + penulis }
+                '422': { $ref: '#/components/responses/ValidationError' }
+
+    /me:
+        get:
+            tags: [Account]
+            summary: Profil dan preferensi pengguna
+            responses:
+                '200': { description: Profil }
+        put:
+            tags: [Account]
+            summary: Ubah profil / kata sandi
+            requestBody:
+                content:
+                    application/json:
+                        schema:
+                            type: object
+                            properties:
+                                name: { type: string }
+                                email: { type: string, format: email }
+                                current_password: { type: string }
+                                password: { type: string, minLength: 8 }
+                                password_confirmation: { type: string }
+            responses:
+                '200': { description: Diperbarui }
+        delete:
+            tags: [Account]
+            summary: Hapus akun (perlu kata sandi)
+            requestBody:
+                required: true
+                content:
+                    application/json:
+                        schema:
+                            type: object
+                            required: [password]
+                            properties:
+                                password: { type: string }
+            responses:
+                '200': { description: Akun dianonimkan dan token dicabut }
+
+    /me/preferences:
+        put:
+            tags: [Account]
+            summary: Simpan preferensi baca dan dengar
+            requestBody:
+                required: true
+                content:
+                    application/json:
+                        schema:
+                            type: object
+                            properties:
+                                font_size: { type: integer, minimum: 14, maximum: 32 }
+                                line_height: { type: number, minimum: 1.2, maximum: 2.4 }
+                                font_family: { type: string, enum: [inter, literata, lora, system] }
+                                theme: { type: string, enum: [light, sepia, dark] }
+                                text_width: { type: string, enum: [narrow, medium, wide] }
+                                playback_speed: { type: number, minimum: 0.75, maximum: 2 }
+                                sleep_timer_minutes: { type: integer, enum: [0, 15, 30, 45, 60] }
+            responses:
+                '200': { description: Preferensi disimpan }
+
+    /analytics/events:
+        post:
+            tags: [Analytics]
+            summary: Kirim event analitik (whitelist, tanpa teks pribadi)
+            requestBody:
+                required: true
+                content:
+                    application/json:
+                        schema:
+                            type: object
+                            required: [event_name]
+                            properties:
+                                event_name:
+                                    type: string
+                                    enum: [book_open, chapter_open, reading_progress, audio_started, audio_paused, audio_completed, audio_error, book_saved, search_performed]
+                                book_id: { type: integer }
+                                chapter_id: { type: integer }
+                                metadata:
+                                    type: object
+                                    additionalProperties: { type: string, maxLength: 100 }
+            responses:
+                '200': { description: Diterima }
+
+components:
+    securitySchemes:
+        bearerAuth:
+            type: http
+            scheme: bearer
+            description: Token dari /auth/login atau /auth/register
+
+    responses:
+        ValidationError:
+            description: Input tidak valid
+            content:
+                application/json:
+                    schema:
+                        type: object
+                        properties:
+                            data: { type: 'null' }
+                            message: { type: string }
+                            code: { type: string, example: VALIDATION_ERROR }
+                            errors:
+                                type: object
+                                additionalProperties:
+                                    type: array
+                                    items: { type: string }
+
+    schemas:
+        Envelope:
+            type: object
+            properties:
+                data: {}
+                meta: { type: object, nullable: true }
+                message: { type: string, nullable: true }
+        Pagination:
+            type: object
+            properties:
+                current_page: { type: integer }
+                per_page: { type: integer }
+                total: { type: integer }
+                last_page: { type: integer }
+        AuthResponse:
+            type: object
+            properties:
+                data:
+                    type: object
+                    properties:
+                        token: { type: string }
+                        token_type: { type: string, example: Bearer }
+                        user: { $ref: '#/components/schemas/User' }
+        User:
+            type: object
+            properties:
+                id: { type: integer }
+                name: { type: string }
+                email: { type: string, format: email }
+                email_verified_at: { type: string, format: date-time, nullable: true }
+                preferences: { type: object }
+                roles: { type: array, items: { type: string } }
+        Session:
+            type: object
+            properties:
+                id: { type: integer }
+                name: { type: string }
+                last_used_at: { type: string, format: date-time, nullable: true }
+                is_current: { type: boolean }
+        BookSummary:
+            type: object
+            properties:
+                id: { type: integer }
+                title: { type: string }
+                slug: { type: string }
+                cover_url: { type: string, nullable: true }
+                author: { type: object }
+                genres: { type: array, items: { type: object } }
+                status: { type: string, enum: [draft, in_review, scheduled, published, archived] }
+                is_completed: { type: boolean }
+                formats:
+                    type: object
+                    properties:
+                        text: { type: boolean }
+                        audio: { type: boolean }
+                audio_duration_seconds: { type: integer }
+                published_at: { type: string, format: date-time, nullable: true }
+        BookDetail:
+            allOf:
+                - $ref: '#/components/schemas/BookSummary'
+                - type: object
+                  properties:
+                      synopsis: { type: string, nullable: true }
+                      chapters: { type: array, items: { $ref: '#/components/schemas/ChapterSummary' } }
+                      similar: { type: array, items: { $ref: '#/components/schemas/BookSummary' } }
+                      library: { type: object, nullable: true }
+                      progress: { type: array, items: { type: object } }
+        ChapterSummary:
+            type: object
+            properties:
+                id: { type: integer }
+                chapter_number: { type: integer }
+                title: { type: string }
+                is_free: { type: boolean }
+                audio:
+                    type: object
+                    nullable: true
+                    properties:
+                        duration_seconds: { type: integer, nullable: true }
+                        source_type: { type: string }
+                        status: { type: string }
+                is_completed: { type: boolean }
+        ChapterFull:
+            allOf:
+                - $ref: '#/components/schemas/ChapterSummary'
+                - type: object
+                  properties:
+                      content_html: { type: string, description: HTML yang sudah disanitasi }
+                      navigation:
+                          type: object
+                          properties:
+                              previous: { type: object, nullable: true }
+                              next: { type: object, nullable: true }
+                      progress:
+                          type: object
+                          properties:
+                              read_position: { type: integer, nullable: true }
+                              read_position_parts:
+                                  type: object
+                                  nullable: true
+                                  properties:
+                                      paragraph: { type: integer }
+                                      offset: { type: integer }
