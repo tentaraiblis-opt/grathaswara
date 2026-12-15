@@ -51,6 +51,10 @@ docker compose up -d --build
 - Panel admin: <http://localhost:8000/admin>
 - MinIO console: <http://localhost:9001> (minioadmin / minioadmin)
 
+Image S3 memakai `pgsty/silo`, fork MinIO yang masih dirawat, karena MinIO
+menghapus image `minio/minio` dan `minio/mc` dari Docker Hub. Perintah, variabel,
+dan port tetap sama.
+
 Container `app` menjalankan `migrate` dan (dengan `SEED_DATABASE=true`) seeder demo
 saat start. Queue worker dan scheduler berjalan sebagai service terpisah.
 

@@ -105,7 +105,9 @@ services:
             retries: 10
 
     minio:
-        image: minio/minio:latest
+        # Drop-in MinIO fork (Silo). MinIO removed its free images from
+        # Docker Hub in 2026, so pgsty/silo replaces minio/minio.
+        image: pgsty/silo:RELEASE.2026-12-07T07-00-00Z
         restart: unless-stopped
         command: server /data --console-address ":9001"
         environment:
@@ -118,7 +120,8 @@ services:
             - "9001:9001"
 
     minio-init:
-        image: minio/mc:latest
+        # The same image ships the `mc` client at /usr/bin/mc.
+        image: pgsty/silo:RELEASE.2026-12-07T07-00-00Z
         depends_on:
             - minio
         entrypoint: >
